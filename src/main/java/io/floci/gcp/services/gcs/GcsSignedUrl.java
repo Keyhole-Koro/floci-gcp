@@ -24,15 +24,22 @@ final class GcsSignedUrl {
         if (signedDate == null || signedTtl == null) {
             return;
         }
+        Instant signedAt = signedAt(signedDate);
+        long ttlSeconds = ttlSeconds(signedTtl);
+        requireNotExpired(signedAt, ttlSeconds, Instant.now());
+    }
 
-        Instant expiresAt;
-        long ttlSeconds;
+    static Instant signedAt(String signedDate) {
         try {
-            expiresAt = V4_DATE_FORMATTER.parse(signedDate, Instant::from);
+            return V4_DATE_FORMATTER.parse(signedDate, Instant::from);
         }
         catch (DateTimeParseException e) {
             throw malformedSecurityHeader("Date not in valid ISO 8601 format.", "Date");
         }
+    }
+
+    static long ttlSeconds(String signedTtl) {
+        long ttlSeconds;
         try {
             ttlSeconds = Long.parseLong(signedTtl);
         }
@@ -42,9 +49,11 @@ final class GcsSignedUrl {
         if (ttlSeconds < 1 || ttlSeconds > MAX_EXPIRES_SECONDS) {
             throw malformedSecurityHeader("Expires must be between 1 and 604800.", "Expires");
         }
+        return ttlSeconds;
+    }
 
-        expiresAt = expiresAt.plusSeconds(ttlSeconds);
-        if (Instant.now().isAfter(expiresAt)) {
+    static void requireNotExpired(Instant signedAt, long ttlSeconds, Instant now) {
+        if (now.isAfter(signedAt.plusSeconds(ttlSeconds))) {
             throw new GcsXmlException(GcsXmlErrorResponse.of(
                     Response.Status.BAD_REQUEST.getStatusCode(),
                     "ExpiredToken", "The provided token has expired."));

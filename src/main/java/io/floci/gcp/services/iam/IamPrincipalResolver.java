@@ -134,5 +134,10 @@ public class IamPrincipalResolver {
         private static Resolution authenticated(IamPrincipal principal) {
             return new Resolution(principal, IamIdentityKind.FLOCI_SERVICE_ACCOUNT);
         }
+
+        /** The signer of a V4 signed URL whose signature floci verified against the account's keys. */
+        public static Resolution signedUrlSigner(IamPrincipal signer) {
+            return new Resolution(signer, IamIdentityKind.FLOCI_SERVICE_ACCOUNT);
+        }
     }
 }

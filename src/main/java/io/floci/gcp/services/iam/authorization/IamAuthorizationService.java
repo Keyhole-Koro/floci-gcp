@@ -15,6 +15,7 @@ import io.floci.gcp.services.iam.IamRoleCatalog;
 import io.floci.gcp.services.iam.IamService;
 import io.floci.gcp.services.iam.model.StoredPolicy;
 import io.quarkus.arc.Arc;
+import io.quarkus.arc.ArcContainer;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
@@ -136,7 +137,7 @@ public class IamAuthorizationService {
         if (!enabled()) {
             return;
         }
-        IamPrincipalResolver.Resolution resolution = principals.resolve(authorization);
+        IamPrincipalResolver.Resolution resolution = resolveCaller(authorization);
         boolean evaluate = adapter.requiresPolicyEvaluation(resolution.kind());
         if (resolution.downscoped() && !evaluate) {
             throw GcpException.permissionDenied("Downscoped tokens are only supported by the GCS Credential Access Boundary");
@@ -231,6 +232,29 @@ public class IamAuthorizationService {
         Map<String, IamPolicy> policyMap = loadPolicies(resolution.principal(), target);
         return requested.stream().filter(permission -> evaluator.isAllowed(
                 resolution.principal(), permission, target, policyMap)).toList();
+    }
+
+    /**
+     * A verified V4 signed URL acts as its signer unless the request carries a Floci credential: live
+     * GCS then serves the request as that credential and ignores the URL, and it ignores an
+     * unrecognized bearer token in favour of the URL.
+     */
+    private IamPrincipalResolver.Resolution resolveCaller(String authorization) {
+        IamPrincipalResolver.Resolution resolution = principals.resolve(authorization);
+        if (resolution.kind() != IamIdentityKind.ANONYMOUS && resolution.kind() != IamIdentityKind.EXTERNAL) {
+            return resolution;
+        }
+        IamPrincipal signer = currentSignedUrlSigner();
+        return signer == null ? resolution : IamPrincipalResolver.Resolution.signedUrlSigner(signer);
+    }
+
+    private IamPrincipal currentSignedUrlSigner() {
+        ArcContainer container = Arc.container();
+        if (identity == null || container == null || !container.requestContext().isActive()
+                || Boolean.TRUE.equals(IamGrpcAuthorizationInterceptor.GRPC_REQUEST.get())) {
+            return null;
+        }
+        return identity.signedUrlSigner();
     }
 
     private String currentAuthorization() {

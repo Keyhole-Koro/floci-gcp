@@ -3,6 +3,7 @@ package io.floci.gcp.services.gcs;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.services.iam.IamPrincipalResolver;
 import io.floci.gcp.services.iam.authorization.IamIdentityKind;
+import io.floci.gcp.services.iam.authorization.IamRequestIdentity;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
@@ -13,10 +14,12 @@ import java.util.function.Supplier;
 public class GcsXmlAuthorization {
 
     private final IamPrincipalResolver principalResolver;
+    private final IamRequestIdentity identity;
 
     @Inject
-    public GcsXmlAuthorization(IamPrincipalResolver principalResolver) {
+    public GcsXmlAuthorization(IamPrincipalResolver principalResolver, IamRequestIdentity identity) {
         this.principalResolver = principalResolver;
+        this.identity = identity;
     }
 
     public void require(String authorization, Runnable check) {
@@ -33,7 +36,8 @@ public class GcsXmlAuthorization {
             if (!GcsXmlErrorResponse.handlesAuthentication(error) || error instanceof GcsResourceException) {
                 throw error;
             }
-            if (error.getHttpStatus() == 403
+            // A verified signed URL, not the unrecognized bearer token, is what was denied.
+            if (error.getHttpStatus() == 403 && identity.signedUrlSigner() == null
                     && principalResolver.resolve(authorization).kind() == IamIdentityKind.EXTERNAL) {
                 throw new GcsXmlException(GcsXmlErrorResponse.authentication(
                         GcpException.unauthenticated("The supplied credentials could not be authenticated.")));

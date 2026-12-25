@@ -40,8 +40,8 @@ public class GcsXmlMultipartHandler {
         this.service = service; this.authorizationService = authorizationService; this.config = config;
     }
     public static boolean matches(UriInfo uri) { return uri.getQueryParameters().containsKey("uploads") || uri.getQueryParameters().containsKey("uploadId"); }
+    /** Signed URL checks run in {@link GcsXmlDownloadController} before it dispatches here. */
     public Response handle(String method, String bucket, String object, UriInfo uri, HttpHeaders headers, byte[] bytes) {
-        GcsSignedUrl.checkNotExpired(uri);
         String authorization = headers.getHeaderString(HttpHeaders.AUTHORIZATION);
         MultivaluedMap<String, String> query = uri.getQueryParameters();
         String id = query.getFirst("uploadId");

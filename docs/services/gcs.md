@@ -29,6 +29,7 @@ ACLs and GCS v2 data methods are not IAM-enforced. See
 | `FLOCI_GCP_SERVICES_GCS_UPLOAD_SESSION_IDLE_TIMEOUT_SECONDS` | `604800` | Idle time before an unfinished resumable or streaming upload session is dropped, matching the real GCS seven-day session window. Lower it on long-lived instances to reclaim buffered bytes sooner |
 | `FLOCI_GCP_SERVICES_GCS_UPLOAD_SESSION_SWEEP_INTERVAL_SECONDS` | `3600` | How often abandoned upload sessions are swept; `0` disables the sweeper |
 | `FLOCI_GCP_SERVICES_GCS_SOFT_DELETE_SWEEP_INTERVAL_SECONDS` | `3600` | How often soft-deleted objects past their `hardDeleteTime` are deleted for good; `0` disables the sweeper |
+| `FLOCI_GCP_SERVICES_GCS_VERIFY_SIGNED_URLS` | `false` | Verify the signature of V4 signed URLs (`GOOG4-RSA-SHA256`) on the XML API against the signing service account's keys; when `false`, only expiry is checked |
 | `FLOCI_GCP_BASE_URL` | `http://localhost:4588` | Base URL embedded in object URLs and pre-signed URLs |
 
 ## Emulator Variable
@@ -310,10 +311,49 @@ URL signedUrl = storage.signUrl(
 ```
 
 Pre-signed URLs are generated using the `FLOCI_GCP_BASE_URL` as the base.
-With IAM authorization in `enforce` mode, signed-URL identity is not evaluated:
-because signatures are not cryptographically verified, these requests are treated
-as anonymous and require an `allUsers` grant. The default `disabled` mode retains
-the usual emulator behavior.
+
+By default floci-gcp checks only a signed URL's `X-Goog-Date` and `X-Goog-Expires`, so a
+URL with a wrong signature is still served, and in IAM `enforce` mode the request is
+evaluated as anonymous and needs an `allUsers` grant.
+
+### Signature verification
+
+With `FLOCI_GCP_SERVICES_GCS_VERIFY_SIGNED_URLS=true`, every XML API request that carries
+`X-Goog-*` signed URL parameters is checked the way Cloud Storage checks it:
+
+1. The parameters must be well formed: a missing one returns `400 MissingSecurityHeader`, a
+   repeated `X-Goog-Signature` `400 ExcessHeaderValues`, and an unsigned `host` header, a
+   signed header the request does not send, an `x-goog-*` request header that is not signed,
+   or a credential scope whose date differs from `X-Goog-Date` return
+   `400 MalformedSecurityHeader` with a `ParameterName`.
+2. floci-gcp rebuilds the canonical request from the request as received and verifies the
+   signature against the public half of every key the service account in `X-Goog-Credential`
+   holds: its user-managed keys and the key that signs for IAM `signBlob`. A mismatch, an
+   unknown or disabled account, or another algorithm returns `403 SignatureDoesNotMatch`
+   with the `StringToSign` and `CanonicalRequest` floci-gcp computed, as Cloud Storage does.
+3. A URL dated more than 15 minutes ahead returns `403 AccessDenied` (`Request is not yet
+   valid`), and an expired one `400 ExpiredToken`. As in Cloud Storage, expiry is reported
+   only once the signature matches.
+
+The canonical request follows Cloud Storage: the path and query are decoded and
+re-encoded with only unreserved characters left literal, so equivalent encodings verify;
+query parameters are sorted; header values are trimmed with inner whitespace collapsed; the
+host drops only its scheme's default port; and a URL signed for `GET` also serves `HEAD`.
+It is tested against Google's shared V4 signing conformance cases.
+
+A request that also carries a Floci-issued credential is served as that credential, and
+its signed URL parameters are not checked, as in Cloud Storage. An unrecognized bearer
+token is ignored and the signed URL is checked. In IAM `enforce` mode a verified URL is
+evaluated as the service account that signed it, when the request is made, so revoking the
+signer's role refuses URLs it already signed; `allUsers` grants still apply.
+
+Documented deviations from real GCS:
+
+- A URL whose canonical request signed the host without its port (the Node.js client does
+  this, as do Google's shared conformance cases) is accepted as well, because local
+  endpoints always carry one.
+- HMAC-signed (`GOOG4-HMAC-SHA256`) URLs, `X-Amz-*` parameter names and V2 signed URLs are
+  not verified; only their expiry is checked, as when verification is off.
 
 An XML API `PUT` that carries `x-goog-content-length-range: MIN,MAX`, as a signed URL does
 to limit an upload, is refused with `400` `EntityTooLarge` or `EntityTooSmall` when its body
@@ -600,8 +640,9 @@ guaranteed.
 Authentication retains the existing emulator credential acceptance and CAB checks.
 In IAM `enforce` mode, every XML multipart request also evaluates its documented
 `storage.multipartUploads.*` and object permissions; an upload ID is not an
-authenticator. Signed URL expiry checks do not prove cryptographic signature
-enforcement. The SDK suite uses only synthetic credentials and fixture signing keys.
+authenticator. Signed URL signatures are verified only when
+`FLOCI_GCP_SERVICES_GCS_VERIFY_SIGNED_URLS` is on; see
+[Signature verification](#signature-verification). The SDK suite uses only synthetic credentials and fixture signing keys.
 
 Multipart object metadata is finalized before storage publication and Pub/Sub or
 Eventarc finalization events. The event and stored generation agree on the

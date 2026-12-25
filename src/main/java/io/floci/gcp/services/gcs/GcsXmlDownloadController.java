@@ -8,6 +8,7 @@ import io.floci.gcp.services.gcs.model.GcsObjectDownload;
 import io.floci.gcp.services.gcs.model.GcsObjectMeta;
 import io.floci.gcp.services.gcs.model.GcsObjectPreconditions;
 import io.floci.gcp.services.iam.GcsIamAuthorizationService;
+import io.vertx.core.http.HttpServerRequest;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
@@ -47,12 +48,14 @@ public class GcsXmlDownloadController {
     private final EmulatorConfig config;
     private final GcsXmlMultipartHandler multipart;
     private final GcsIamAuthorizationService iamAuthorizationService;
+    private final GcsSignedUrlVerifier signedUrls;
 
     @Inject
     public GcsXmlDownloadController(GcsService service, EmulatorConfig config,
             GcsXmlMultipartHandler multipart, GcsIamAuthorizationService iamAuthorizationService,
-            GcsXmlAuthorization xmlAuthorization) {
+            GcsXmlAuthorization xmlAuthorization, GcsSignedUrlVerifier signedUrls) {
         this.xmlAuthorization = xmlAuthorization;
+        this.signedUrls = signedUrls;
         this.multipart = multipart;
         this.service = service;
         this.config = config;
@@ -64,7 +67,8 @@ public class GcsXmlDownloadController {
     @Produces(MediaType.APPLICATION_XML)
     @Path("/{object: .+}")
     public Response multipart(@PathParam("bucket") String bucket, @PathParam("object") String object,
-            @Context UriInfo uri, @Context HttpHeaders headers, byte[] body) {
+            @Context UriInfo uri, @Context HttpHeaders headers, @Context HttpServerRequest request, byte[] body) {
+        signedUrls.check(uri, request, headers.getHeaderString(HttpHeaders.AUTHORIZATION));
         return multipart.handle("POST", bucket, object, uri, headers, body);
     }
 
@@ -90,9 +94,10 @@ public class GcsXmlDownloadController {
             @HeaderParam("x-goog-encryption-key-sha256") String customerEncryptionKeySha256,
             @HeaderParam(HttpHeaders.AUTHORIZATION) String authorization,
             @HeaderParam("Range") String rangeHeader,
-            @HeaderParam("Accept-Encoding") String acceptEncoding) {
+            @HeaderParam("Accept-Encoding") String acceptEncoding,
+            @Context HttpServerRequest request) {
+        signedUrls.check(uriInfo, request, authorization);
         if (GcsXmlMultipartHandler.matches(uriInfo)) { return multipart.handle("GET", bucket, objectPath, uriInfo, headers, null); }
-        GcsSignedUrl.checkNotExpired(uriInfo);
         xmlAuthorization.require(authorization, () -> iamAuthorizationService.requireObjectRead(authorization, bucket, objectPath));
         GcsCustomerEncryption customerEncryption = GcsCustomerEncryption.fromKeySha256(customerEncryptionKeySha256);
         GcsObjectDownload download = service.getObjectForDownload(bucket, objectPath, generation, customerEncryption);
@@ -109,9 +114,10 @@ public class GcsXmlDownloadController {
             @PathParam("object") String objectPath,
             @Context UriInfo uriInfo,
             @Context HttpHeaders headers,
+            @Context HttpServerRequest request,
             byte[] body) {
+        signedUrls.check(uriInfo, request, headers.getHeaderString(HttpHeaders.AUTHORIZATION));
         if (GcsXmlMultipartHandler.matches(uriInfo)) { return multipart.handle("PUT", bucket, objectPath, uriInfo, headers, body); }
-        GcsSignedUrl.checkNotExpired(uriInfo);
         GcsContentLengthRange.check(headers, body != null ? body.length : 0);
         String contentType = headers.getHeaderString(HttpHeaders.CONTENT_TYPE);
         String baseUrl = RequestBaseUrl.resolve(uriInfo, headers, config.baseUrl(), config.port());
@@ -139,9 +145,10 @@ public class GcsXmlDownloadController {
             @Context UriInfo uriInfo,
             @Context HttpHeaders headers,
             @QueryParam("generation") String generation,
-            @HeaderParam(HttpHeaders.AUTHORIZATION) String authorization) {
+            @HeaderParam(HttpHeaders.AUTHORIZATION) String authorization,
+            @Context HttpServerRequest request) {
+        signedUrls.check(uriInfo, request, authorization);
         if (GcsXmlMultipartHandler.matches(uriInfo)) { return multipart.handle("DELETE", bucket, objectPath, uriInfo, headers, null); }
-        GcsSignedUrl.checkNotExpired(uriInfo);
         xmlAuthorization.require(authorization, () -> iamAuthorizationService.requireObjectDelete(authorization, bucket, objectPath));
         service.deleteObjectOrThrow(bucket, objectPath, generation);
         return Response.noContent().build();
@@ -159,9 +166,10 @@ public class GcsXmlDownloadController {
             @PathParam("bucket") String bucket,
             @Context UriInfo uriInfo,
             @Context HttpHeaders headers,
-            @HeaderParam(HttpHeaders.AUTHORIZATION) String authorization) {
+            @HeaderParam(HttpHeaders.AUTHORIZATION) String authorization,
+            @Context HttpServerRequest request) {
+        signedUrls.check(uriInfo, request, authorization);
         if (GcsXmlMultipartHandler.matches(uriInfo)) { return multipart.handle("GET", bucket, null, uriInfo, headers, null); }
-        GcsSignedUrl.checkNotExpired(uriInfo);
         GcsXmlObjectListing.Query query = GcsXmlObjectListing.Query.of(uriInfo.getQueryParameters());
         xmlAuthorization.require(authorization, () -> iamAuthorizationService.requireObjectList(authorization, bucket, query.prefix()));
         GcsBucket stored = service.getBucket(bucket);

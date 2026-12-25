@@ -90,6 +90,21 @@ final class GcsXmlErrorResponse {
         return of(status, code, message, null, null);
     }
 
+    /** Live GCS echoes what it signed, so a client can compare it with its own canonical request. */
+    static Response signatureDoesNotMatch(String stringToSign, String canonicalRequest) {
+        String body = new XmlBuilder()
+                .start("Error")
+                .elem("Code", "SignatureDoesNotMatch")
+                .elem("Message", "Access denied.")
+                .elem("Details", "The request signature we calculated does not match the signature you provided."
+                        + " Check your Google secret key and signing method.")
+                .elem("StringToSign", stringToSign)
+                .elem("CanonicalRequest", canonicalRequest)
+                .end("Error")
+                .build();
+        return Response.status(403).type(MediaType.APPLICATION_XML).entity(body).build();
+    }
+
     static Response of(int status, String code, String message, String details, String parameterName) {
         String body = new XmlBuilder()
                 .start("Error")
